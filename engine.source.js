@@ -997,14 +997,54 @@
             void playCamera();
 
             try {
-                DIAG.model = '正在下载识别引擎与模型';
-                updateDiag();
-                const visionPromise = FilesetResolver.forVisionTasks("./vendor/mediapipe/wasm");
-                const modelPromise = fetch('./vendor/hand_landmarker.task').then(response => {
-                    if (!response.ok) throw new Error('模型下载失败（HTTP ' + response.status + '）');
-                    return response.arrayBuffer();
-                });
-                const [vision, model] = await Promise.all([visionPromise, modelPromise]);
+                const vision = await FilesetResolver.forVisionTasks("./vendor/mediapipe/wasm");
+                const files = {"hand_landmarker.task":{"bytes":7819105,"parts":10},"vision_wasm_internal.wasm":{"bytes":8689767,"parts":12},"vision_wasm_nosimd_internal.wasm":{"bytes":8554370,"parts":11}};
+                const wasmName = vision.wasmBinaryPath.split('/').pop();
+                const modelName = 'hand_landmarker.task';
+                const total = files[wasmName].bytes + files[modelName].bytes;
+                let received = 0;
+                const reportProgress = () => {
+                    DIAG.model = '下载手势资源 ' + Math.floor(received * 100 / total) + '%';
+                    updateDiag();
+                };
+                reportProgress();
+                const jobs = [modelName, wasmName].flatMap(name =>
+                    Array.from({ length: files[name].parts }, (_, index) => ({ name, index })));
+                const buffers = {
+                    [modelName]: new Uint8Array(files[modelName].bytes),
+                    [wasmName]: new Uint8Array(files[wasmName].bytes)
+                };
+                const partSize = 768 * 1024;
+                async function loadParts() {
+                    while (jobs.length) {
+                        const { name, index } = jobs.shift();
+                        const path = './vendor/hand-assets/' + name + '.' + String(index).padStart(2, '0') + '.bin';
+                        for (let attempt = 0; ; attempt++) {
+                            const controller = new AbortController();
+                            const timer = setTimeout(() => controller.abort(), 18000);
+                            try {
+                                const response = await fetch(path, { signal: controller.signal, cache: attempt ? 'reload' : 'default' });
+                                if (!response.ok) throw new Error('HTTP ' + response.status);
+                                const bytes = new Uint8Array(await response.arrayBuffer());
+                                if (bytes.length !== Math.min(partSize, buffers[name].length - index * partSize)) {
+                                    throw new Error('文件内容不完整');
+                                }
+                                buffers[name].set(bytes, index * partSize);
+                                received += bytes.length;
+                                reportProgress();
+                                break;
+                            } catch (err) {
+                                if (attempt >= 2) throw new Error('手势资源下载失败，请换网络或刷新后重试');
+                            } finally {
+                                clearTimeout(timer);
+                            }
+                        }
+                    }
+                }
+                await Promise.all(Array.from({ length: 4 }, loadParts));
+                const model = buffers[modelName];
+                const wasmUrl = URL.createObjectURL(new Blob([buffers[wasmName]], { type: 'application/wasm' }));
+                vision.wasmBinaryPath = wasmUrl;
                 const makeOpts = delegate => ({
                     baseOptions: { modelAssetBuffer: new Uint8Array(model.slice(0)), delegate },
                     runningMode: "VIDEO", numHands: 1
@@ -1024,6 +1064,7 @@
                             : Promise.reject(err));
                 } finally {
                     clearTimeout(slowNotice);
+                    URL.revokeObjectURL(wasmUrl);
                 }
                 DIAG.err = '';
                 DIAG.model = '就绪';
