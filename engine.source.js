@@ -997,33 +997,35 @@
             void playCamera();
 
             try {
-                DIAG.model = '加载中…'; updateDiag();
-                const vision = await FilesetResolver.forVisionTasks("./vendor/mediapipe/wasm");
-                const makeOpts = function (delegate) {
-                    return {
-                        baseOptions: { modelAssetPath: './vendor/hand_landmarker.task', delegate: delegate },
-                        runningMode: "VIDEO", numHands: 1
-                    };
-                };
+                DIAG.model = '正在下载识别引擎与模型';
+                updateDiag();
+                const visionPromise = FilesetResolver.forVisionTasks("./vendor/mediapipe/wasm");
+                const modelPromise = fetch('./vendor/hand_landmarker.task').then(response => {
+                    if (!response.ok) throw new Error('模型下载失败（HTTP ' + response.status + '）');
+                    return response.arrayBuffer();
+                });
+                const [vision, model] = await Promise.all([visionPromise, modelPromise]);
+                const makeOpts = delegate => ({
+                    baseOptions: { modelAssetBuffer: new Uint8Array(model.slice(0)), delegate },
+                    runningMode: "VIDEO", numHands: 1
+                });
                 const handheld = navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches;
                 const preferred = handheld ? "CPU" : "GPU";
-                DIAG.model = '正在初始化 ' + preferred;
+                DIAG.model = '正在启动 ' + preferred;
                 updateDiag();
-                const create = HandLandmarker.createFromOptions(vision, makeOpts(preferred))
-                    .catch(err => preferred === "GPU"
-                        ? HandLandmarker.createFromOptions(vision, makeOpts("CPU"))
-                        : Promise.reject(err));
-                let timer;
+                const slowNotice = setTimeout(() => {
+                    DIAG.err = '模型仍在启动，等待时可点屏幕体验';
+                    updateDiag();
+                }, 20000);
                 try {
-                    handLandmarker = await Promise.race([
-                        create,
-                        new Promise((_, reject) => {
-                            timer = setTimeout(() => reject(new Error('模型初始化超时，可刷新重试或点屏幕体验')), 20000);
-                        })
-                    ]);
+                    handLandmarker = await HandLandmarker.createFromOptions(vision, makeOpts(preferred))
+                        .catch(err => preferred === "GPU"
+                            ? HandLandmarker.createFromOptions(vision, makeOpts("CPU"))
+                            : Promise.reject(err));
                 } finally {
-                    clearTimeout(timer);
+                    clearTimeout(slowNotice);
                 }
+                DIAG.err = '';
                 DIAG.model = '就绪';
                 updateDiag();
             } catch (initErr) {
